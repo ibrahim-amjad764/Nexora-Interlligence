@@ -1,0 +1,45 @@
+import { z } from "zod";
+
+/**
+ * Server-only environment variables.
+ *
+ * These MUST NEVER be prefixed with `NEXT_PUBLIC_` and must never be imported
+ * into client components. They are validated lazily (at first use) so builds
+ * and pages that do not need them keep working without credentials.
+ */
+const serverEnvSchema = z.object({
+  // Supabase service-role key — bypasses RLS. Server-side webhook/admin paths
+  // only. The publishable key is the only credential safe for browsers.
+  SUPABASE_SERVICE_ROLE_KEY: z
+    .string()
+    .min(1, "SUPABASE_SERVICE_ROLE_KEY is required for server-side admin access"),
+
+  // Meta app secret — used ONLY to verify X-Hub-Signature-256 on webhooks.
+  META_APP_SECRET: z.string().min(1, "META_APP_SECRET is required for webhook signature verification"),
+
+  // Shared secret Meta echoes back during webhook verification (GET).
+  META_WEBHOOK_VERIFY_TOKEN: z.string().min(1, "META_WEBHOOK_VERIFY_TOKEN is required"),
+
+  // Pinned Meta Graph API version for server-side verification calls.
+  META_GRAPH_API_VERSION: z.string().min(1).optional(),
+});
+
+export type ServerEnv = z.infer<typeof serverEnvSchema>;
+
+export function getServerEnv(): ServerEnv {
+  const parsed = serverEnvSchema.safeParse({
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    META_APP_SECRET: process.env.META_APP_SECRET,
+    META_WEBHOOK_VERIFY_TOKEN: process.env.META_WEBHOOK_VERIFY_TOKEN,
+    META_GRAPH_API_VERSION: process.env.META_GRAPH_API_VERSION,
+  });
+
+  if (!parsed.success) {
+    const issues = parsed.error.issues
+      .map((i) => `${i.path.join(".")}: ${i.message}`)
+      .join("; ");
+    throw new Error(`Server environment is not configured. ${issues}`);
+  }
+
+  return parsed.data;
+}
