@@ -2,17 +2,28 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getServerEnv } from "@/lib/env.server";
 import { getBusinessContext } from "@/lib/business/context";
-import { verifyWhatsAppCredentials } from "@/lib/whatsapp/meta";
+import {
+  debugWhatsAppToken,
+  subscribeWhatsAppWaba,
+  verifyWhatsAppCredentials,
+} from "@/lib/whatsapp/meta";
+import { z } from "zod";
 import { connectWhatsAppForBusiness } from "@/lib/whatsapp/connect";
+import {
+  disconnectWhatsAppConnection,
+  removeWhatsAppConnection,
+} from "@/lib/whatsapp/lifecycle";
 import { connectWhatsAppSchema } from "@/lib/whatsapp/schemas";
 
 /**
  * Connect a WhatsApp Business phone number to the active business.
  *
  * Flow: server-side claims -> active business + role -> zod validation ->
- * Meta Graph API verification -> service-role 7-arg RPC (Vault-atomic).
- * No DB write of any kind happens before Meta verification succeeds.
+ * debug_token (our app + required scope) -> Meta phone-number verification ->
+ * pending connection RPC (Vault-atomic) -> subscribed_apps -> first signed
+ * webhook activates the connection (Step 14).
  */
 export async function connectWhatsApp(
   formData: FormData
@@ -40,22 +51,103 @@ export async function connectWhatsApp(
     return { error: parsed.error.issues[0]?.message ?? "Invalid input." };
   }
 
+  const env = getServerEnv();
+  const metaAppId = env.META_APP_ID;
+  if (!metaAppId) {
+    return { error: "Meta app is not configured on the server." };
+  }
+
   const admin = createAdminClient();
   const result = await connectWhatsAppForBusiness({
     userId,
     businessId: active.businessId,
     role: active.role,
+    appId: metaAppId,
     input: {
       wabaId: parsed.data.wabaId,
       phoneNumberId: parsed.data.phoneNumberId,
       displayPhoneNumber: parsed.data.displayPhoneNumber,
       accessToken: parsed.data.accessToken, // verbatim — never trimmed
-      tokenExpiresAt: parsed.data.tokenExpiresAt || null,
     },
     admin,
     verify: (input) => verifyWhatsAppCredentials(input),
+    debugToken: ({ accessToken }) =>
+      debugWhatsAppToken({
+        accessToken,
+        appId: metaAppId,
+        appSecret: env.META_APP_SECRET,
+      }),
+    subscribe: ({ wabaId, accessToken, appId }) =>
+      subscribeWhatsAppWaba({ wabaId, accessToken, appId }),
+    // delete_pending_whatsapp_connection requires auth.uid() and only removes
+    // status='pending' rows — must use the user-scoped client, NOT admin.
+    deletePendingConnection: async (connectionId) => {
+      const { data, error } = await supabase.rpc(
+        "delete_pending_whatsapp_connection",
+        { p_connection_id: connectionId }
+      );
+      if (error) throw error;
+      return data === true;
+    },
   });
 
   if (!result.ok) return { error: result.error };
   return { ok: true, connectionId: result.connectionId };
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle actions — disconnect / remove. Both run on the USER-SCOPED client
+// only: the RPCs require auth.uid() and enforce owner/admin authorization
+// themselves. Service-role is never used. Neither calls Meta APIs; removing a
+// local connection does NOT unsubscribe the Meta app from the WABA (deferred).
+// ---------------------------------------------------------------------------
+
+const connectionIdSchema = z.string().uuid("Invalid connection ID.");
+
+async function lifecycleUserId(
+  supabase: Awaited<ReturnType<typeof createClient>>
+): Promise<string | null> {
+  const { data: claimsData, error: claimsError } = await supabase.auth.getClaims();
+  if (claimsError || !claimsData?.claims?.sub) return null;
+  return claimsData.claims.sub as string;
+}
+
+export async function disconnectWhatsApp(
+  connectionId: string
+): Promise<{ ok?: true; error?: string }> {
+  const parsed = connectionIdSchema.safeParse(connectionId);
+  if (!parsed.success) return { error: "Invalid connection ID." };
+
+  const supabase = await createClient();
+  const userId = await lifecycleUserId(supabase);
+  const result = await disconnectWhatsAppConnection({
+    userId,
+    connectionId: parsed.data,
+    rpc: async (fn, args) => {
+      const { error } = await supabase.rpc(fn, args);
+      return { error };
+    },
+  });
+  if (!result.ok) return { error: result.error };
+  return { ok: true };
+}
+
+export async function removeWhatsAppConnectionAction(
+  connectionId: string
+): Promise<{ ok?: true; error?: string }> {
+  const parsed = connectionIdSchema.safeParse(connectionId);
+  if (!parsed.success) return { error: "Invalid connection ID." };
+
+  const supabase = await createClient();
+  const userId = await lifecycleUserId(supabase);
+  const result = await removeWhatsAppConnection({
+    userId,
+    connectionId: parsed.data,
+    rpc: async (fn, args) => {
+      const { error } = await supabase.rpc(fn, args);
+      return { error };
+    },
+  });
+  if (!result.ok) return { error: result.error };
+  return { ok: true };
 }

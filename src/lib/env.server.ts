@@ -22,6 +22,10 @@ const serverEnvSchema = z.object({
 
   // Pinned Meta Graph API version for server-side verification calls.
   META_GRAPH_API_VERSION: z.string().min(1).optional(),
+
+  // Our Meta app id — required to prove submitted tokens belong to THIS app
+  // via debug_token, and to subscribe WABAs to our webhook endpoint.
+  META_APP_ID: z.string().min(1).optional(),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
@@ -32,6 +36,7 @@ export function getServerEnv(): ServerEnv {
     META_APP_SECRET: process.env.META_APP_SECRET,
     META_WEBHOOK_VERIFY_TOKEN: process.env.META_WEBHOOK_VERIFY_TOKEN,
     META_GRAPH_API_VERSION: process.env.META_GRAPH_API_VERSION,
+    META_APP_ID: process.env.META_APP_ID,
   });
 
   if (!parsed.success) {

@@ -208,5 +208,70 @@ console.log("\n== Reliability ==");
   check("PNID-only change -> no ingest/status", ingestCalls(admin).length === 0 && statusCalls(admin).length === 0);
 }
 
+// ---------- B3.2: failure details on failed statuses ----------
+console.log("\n== Status failure details ==");
+
+const failedPayload = (errors) => ({
+  object: "whatsapp_business_account",
+  entry: [{
+    id: "WABA-1",
+    changes: [{
+      field: "messages",
+      value: {
+        metadata: { phone_number_id: PNID },
+        statuses: [{ id: "wamid.OUT9", status: "failed", timestamp: "1735689602", errors }],
+      },
+    }],
+  }],
+});
+
+// 14. failed with errors[] -> formatted p_status_error passed to RPC
+{
+  const admin = makeAdmin({ activate_whatsapp_connection: { data: true, error: null } });
+  const p = whatsappWebhookSchema.parse(failedPayload([{ code: 131026, title: "Message undeliverable", message: "Message undeliverable" }]));
+  await processWhatsAppWebhook(p, admin);
+  const sc = statusCalls(admin);
+  check("failed status -> update RPC called", sc.length === 1);
+  check("p_status = failed", sc[0]?.args?.p_status === "failed");
+  check("p_status_error contains code+message", typeof sc[0]?.args?.p_status_error === "string" && sc[0].args.p_status_error.includes("131026") && sc[0].args.p_status_error.includes("Message undeliverable"));
+}
+
+// 15. failed without errors -> p_status_error null, still processed
+{
+  const admin = makeAdmin({ activate_whatsapp_connection: { data: true, error: null } });
+  const p = whatsappWebhookSchema.parse(failedPayload(undefined));
+  await processWhatsAppWebhook(p, admin);
+  check("failed w/o errors -> processed", statusCalls(admin).length === 1 && statusCalls(admin)[0].args.p_status_error === null);
+}
+
+// 16. malformed errors field -> degrades to undefined, payload still valid
+{
+  const raw = failedPayload("not-an-array");
+  const parsed = whatsappWebhookSchema.safeParse(raw);
+  check("malformed errors -> schema still accepts", parsed.success === true);
+  if (parsed.success) {
+    const admin = makeAdmin({ activate_whatsapp_connection: { data: true, error: null } });
+    await processWhatsAppWebhook(parsed.data, admin);
+    check("malformed errors -> p_status_error null", statusCalls(admin)[0]?.args?.p_status_error === null);
+  }
+}
+
+// 17. non-failed status -> p_status_error always null
+{
+  const admin = makeAdmin({ activate_whatsapp_connection: { data: true, error: null } });
+  const p = whatsappWebhookSchema.parse(statusPayload());
+  await processWhatsAppWebhook(p, admin);
+  check("delivered status -> p_status_error null", statusCalls(admin)[0]?.args?.p_status_error === null);
+}
+
+// 18. error detail bounded to 500 chars
+{
+  const admin = makeAdmin({ activate_whatsapp_connection: { data: true, error: null } });
+  const p = whatsappWebhookSchema.parse(failedPayload([{ code: 1, message: "x".repeat(900) }]));
+  await processWhatsAppWebhook(p, admin);
+  const e = statusCalls(admin)[0]?.args?.p_status_error;
+  check("p_status_error bounded <=500", typeof e === "string" && e.length <= 500);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

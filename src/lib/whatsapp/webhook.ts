@@ -35,11 +35,21 @@ const waMessageSchema = z.looseObject({
   text: z.looseObject({ body: z.string() }).optional(),
 });
 
+// Meta attaches an errors[] array to failed statuses. Only the fields we
+// surface are validated; anything else is ignored. A malformed errors field
+// degrades to undefined rather than failing the whole payload.
+const waStatusErrorSchema = z.looseObject({
+  code: z.union([z.number(), z.string()]).optional(),
+  title: z.string().optional(),
+  message: z.string().optional(),
+});
+
 const waStatusSchema = z.looseObject({
   id: z.string().min(1),
   status: z.enum(["sent", "delivered", "read", "failed"]),
   timestamp: z.string().optional(),
   recipient_id: z.string().optional(),
+  errors: z.array(waStatusErrorSchema).optional().catch(undefined),
 });
 
 const waChangeValueSchema = z.looseObject({
@@ -75,6 +85,25 @@ export const whatsappWebhookSchema = z.looseObject({
 
 export type WhatsAppWebhookPayload = z.infer<typeof whatsappWebhookSchema>;
 
+const STATUS_ERROR_MAX = 500;
+
+/**
+ * Builds a concise, bounded failure detail from Meta's errors[] payload.
+ * Uses only validated fields (code/title/message); never persists the raw
+ * webhook payload. Returns null when there is nothing usable — a failed
+ * status without errors is still processed safely.
+ */
+export function formatWhatsAppStatusError(
+  errors: { code?: number | string; title?: string; message?: string }[] | undefined
+): string | null {
+  const first = errors?.[0];
+  if (!first) return null;
+  const detail = first.message ?? first.title ?? (first.code != null ? `error ${first.code}` : null);
+  if (!detail) return null;
+  const prefix = first.code != null ? `${first.code}: ` : "";
+  return `${prefix}${detail}`.slice(0, STATUS_ERROR_MAX);
+}
+
 // ---------------------------------------------------------------------------
 // Signature verification
 // ---------------------------------------------------------------------------
@@ -87,12 +116,20 @@ function safeEqualHex(a: string, b: string): boolean {
 
 /**
  * Verifies X-Hub-Signature-256 against the raw request body.
+ * Accepts the exact received bytes (Uint8Array) or a string (encoded utf8).
  * Returns false for missing/malformed headers — callers must reject before
  * parsing the payload.
  */
-export function verifyWhatsAppSignature(rawBody: string, header: string | null, appSecret: string): boolean {
+export function verifyWhatsAppSignature(
+  rawBody: string | Uint8Array,
+  header: string | null,
+  appSecret: string
+): boolean {
   if (!header || !header.startsWith("sha256=")) return false;
-  const expected = createHmac("sha256", appSecret).update(rawBody, "utf8").digest("hex");
+  const hmac = createHmac("sha256", appSecret);
+  if (typeof rawBody === "string") hmac.update(rawBody, "utf8");
+  else hmac.update(rawBody);
+  const expected = hmac.digest("hex");
   return safeEqualHex(header.slice("sha256=".length), expected);
 }
 
@@ -100,6 +137,70 @@ export function verifyWhatsAppSignature(rawBody: string, header: string | null, 
 export function verifyWebhookToken(provided: string | null, expected: string): boolean {
   if (!provided) return false;
   return safeEqualHex(provided, expected);
+}
+
+// ---------------------------------------------------------------------------
+// Bounded body reader — 1 MiB cap enforced on BOTH the declared
+// Content-Length and the actual streamed bytes (chunked / missing
+// Content-Length safe). Bytes are counted, never characters; the body is
+// never concatenated unbounded — chunks accumulate only up to the limit and
+// the stream is cancelled the moment the limit is exceeded.
+// ---------------------------------------------------------------------------
+
+export const WEBHOOK_MAX_BODY_BYTES = 1_048_576; // 1 MiB
+
+export type BoundedBodyResult =
+  | { ok: true; body: Uint8Array }
+  | { ok: false; reason: "too_large" | "read_error" };
+
+export async function readBoundedWebhookBody(
+  request: Request,
+  maxBytes: number = WEBHOOK_MAX_BODY_BYTES
+): Promise<BoundedBodyResult> {
+  // Fast path: reject on declared length without touching the stream.
+  const declared = request.headers.get("content-length");
+  if (declared !== null) {
+    const n = Number(declared);
+    if (Number.isFinite(n) && n > maxBytes) {
+      return { ok: false, reason: "too_large" };
+    }
+    // Malformed/negative Content-Length is NOT trusted — the stream check
+    // below still enforces the real byte count.
+  }
+
+  const stream = request.body;
+  if (!stream) {
+    return { ok: true, body: new Uint8Array(0) };
+  }
+
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, reason: "too_large" };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => {});
+    return { ok: false, reason: "read_error" };
+  } finally {
+    reader.releaseLock();
+  }
+
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, body };
 }
 
 // ---------------------------------------------------------------------------
@@ -199,6 +300,10 @@ export async function processWhatsAppWebhook(
         const { error } = await admin.rpc("update_whatsapp_message_status", {
           p_wa_message_id: status.id,
           p_status: status.status,
+          p_status_error:
+            status.status === "failed"
+              ? formatWhatsAppStatusError(status.errors)
+              : null,
         });
         if (error) {
           failed = true;

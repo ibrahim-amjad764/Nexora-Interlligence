@@ -131,7 +131,12 @@ console.log("\n== Orchestration (injected verify + admin) ==");
 let lastRpc = null;
 const spyAdmin = () => ({ calls: [], rpc: async (name, args) => { lastRpc = { name, args }; return { data: "conn-uuid-1", error: null }; } });
 
-const BASE = { userId: "user-1", businessId: "biz-1", role: "owner", input: { ...INPUT }, admin: spyAdmin(), verify: async () => ({ ok: true, displayPhoneNumber: "+15559990000", verifiedName: "N" }) };
+const BASE = {
+  userId: "user-1", businessId: "biz-1", role: "owner", appId: "APP-1", input: { ...INPUT }, admin: spyAdmin(),
+  verify: async () => ({ ok: true, displayPhoneNumber: "+15559990000", verifiedName: "N" }),
+  debugToken: async () => ({ ok: true, expiresAtIso: null }),
+  subscribe: async () => ({ ok: true }),
+};
 
 // 15. success calls 7-arg RPC with correct args
 {
@@ -183,10 +188,10 @@ for (const [reason, msgPart] of [
   check("p_created_by = server userId only (extra input fields ignored)", lastRpc?.args?.p_created_by === "user-1");
 }
 
-// 20. duplicate PNID 23505 -> safe error
+// 20. duplicate PNID 23505 -> safe error (no existing row found -> generic duplicate msg)
 {
   const adminDup = { rpc: async () => ({ data: null, error: { code: "23505", message: "duplicate key value violates unique constraint" } }) };
-  const r = await connectWhatsAppForBusiness({ ...BASE, admin: adminDup });
+  const r = await connectWhatsAppForBusiness({ ...BASE, admin: adminDup, findConnection: async () => null });
   check("23505 -> duplicate message, no internals", !r.ok && r.error.includes("already connected") && !r.error.includes("duplicate key"));
 }
 
