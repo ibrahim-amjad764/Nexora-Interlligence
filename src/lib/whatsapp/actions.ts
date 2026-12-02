@@ -151,3 +151,46 @@ export async function removeWhatsAppConnectionAction(
   if (!result.ok) return { error: result.error };
   return { ok: true };
 }
+
+// ---------------------------------------------------------------------------
+// P5.1: conversation handoff — owner/admin hand a thread to a human agent
+// ('human') or return it to the AI ('ai'). The RPC enforces auth.uid() +
+// owner/admin role itself; user-scoped client only, never service-role.
+// ---------------------------------------------------------------------------
+
+const conversationIdSchema = z.string().uuid("Invalid conversation ID.");
+const handoffStatusSchema = z.enum(["ai", "human"]);
+
+async function setHandoff(
+  conversationId: string,
+  status: "ai" | "human"
+): Promise<{ ok?: true; error?: string }> {
+  const parsedId = conversationIdSchema.safeParse(conversationId);
+  const parsedStatus = handoffStatusSchema.safeParse(status);
+  if (!parsedId.success || !parsedStatus.success) {
+    return { error: "Invalid request." };
+  }
+
+  const supabase = await createClient();
+  const userId = await lifecycleUserId(supabase);
+  if (!userId) return { error: "Not authenticated." };
+
+  const { error } = await supabase.rpc("set_conversation_handoff", {
+    p_conversation_id: parsedId.data,
+    p_status: parsedStatus.data,
+  });
+  if (error) return { error: "Unable to update handoff state." };
+  return { ok: true };
+}
+
+export async function handoffConversation(
+  conversationId: string
+): Promise<{ ok?: true; error?: string }> {
+  return setHandoff(conversationId, "human");
+}
+
+export async function resumeAiConversation(
+  conversationId: string
+): Promise<{ ok?: true; error?: string }> {
+  return setHandoff(conversationId, "ai");
+}

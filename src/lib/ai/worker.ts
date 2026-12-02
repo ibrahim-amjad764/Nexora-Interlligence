@@ -82,6 +82,11 @@ export async function processNextAiJob(deps: WorkerDeps): Promise<ProcessOutcome
     await failAiJob(deps.rpc, job.id, "missing_message_context", false);
     return "failed";
   }
+  if (ctx.handoff_status === "human") {
+    // Human owns the thread — never generate or send an AI reply.
+    await failAiJob(deps.rpc, job.id, "handoff_active", false);
+    return "failed";
+  }
 
   const pc = { ...defaultPromptContext(deps.rpc), ...deps.promptContext };
   const [business, faqs, history] = await Promise.all([
@@ -134,6 +139,10 @@ export async function processNextSendJob(
 
   const ctxLoader = deps.sendContext ?? ((id: string) => aiJobSendContext(deps.rpc, id));
   const ctx = await ctxLoader(job.id);
+  if (ctx?.handoff_status === "human") {
+    await failSendAiJob(deps.rpc, job.id, "handoff_active", false);
+    return "failed";
+  }
   if (!ctx || !ctx.phone_number_id || !ctx.access_token || !ctx.wa_id || !ctx.result_text) {
     // No active connection/token/recipient — cannot ever succeed; terminal.
     await failSendAiJob(deps.rpc, job.id, "missing_send_context", false);

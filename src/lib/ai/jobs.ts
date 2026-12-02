@@ -33,6 +33,7 @@ export type AiJobContext = {
   message_type: string | null;
   wa_id: string | null;
   profile_name: string | null;
+  handoff_status?: string | null;
 };
 
 export type JobsRpcResult = {
@@ -145,6 +146,7 @@ export type SendContext = {
   phone_number_id: string;
   access_token: string | null;
   result_text: string | null;
+  handoff_status?: string | null;
 };
 
 export async function claimSendAiJob(rpc: JobsRpc): Promise<AiJob | null> {

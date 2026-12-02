@@ -203,6 +203,30 @@ const SENDCTX = { business_id: "b1", conversation_id: "cv1", wa_id: "9715", phon
   check("empty send queue -> idle", (await processNextSendJob({ rpc, generate: async () => okGen, send: async () => ({ ok: true, waMessageId: "w" }) })) === "idle");
 }
 
+console.log("\n== P5.1 handoff guards ==");
+{
+  const { calls, rpc } = rpcMock({
+    claim_ai_job: { data: [JOB], error: null },
+    ai_job_context: { data: [{ ...CTX, handoff_status: "human" }], error: null },
+    fail_ai_job: { data: null, error: null },
+  });
+  let genCalled = false;
+  const out = await processNextAiJob({ rpc, generate: async () => { genCalled = true; return okGen; } });
+  check("human handoff -> failed, generate NOT called", out === "failed" && !genCalled);
+  check("fail_ai_job reason=handoff_active non-retryable", byFn(calls, "fail_ai_job")[0].args.p_error === "handoff_active" && byFn(calls, "fail_ai_job")[0].args.p_retryable === false);
+}
+{
+  const { calls, rpc } = rpcMock({
+    claim_send_ai_job: { data: [SENDJOB], error: null },
+    ai_job_send_context: { data: [{ ...SENDCTX, handoff_status: "human" }], error: null },
+    fail_send_ai_job: { data: null, error: null },
+  });
+  let sent = false;
+  const out = await processNextSendJob({ rpc, generate: async () => okGen, send: async () => { sent = true; return { ok: true, waMessageId: "w" }; } });
+  check("send blocked on human handoff", out === "failed" && !sent);
+  check("fail_send reason=handoff_active", byFn(calls, "fail_send_ai_job")[0].args.p_error === "handoff_active");
+}
+
 console.log("\n== runAiWorker loop + shutdown ==");
 {
   let n = 0;
