@@ -8,7 +8,9 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "worker": "node --experimental-strip-types scripts/ai-worker.ts"
+    "worker": "node --experimental-strip-types scripts/ai-worker.ts",
+    "build:worker": "esbuild scripts/ai-worker.ts --bundle --platform=node --format=esm --outfile=dist-worker/ai-worker.mjs --external:@supabase/supabase-js",
+    "worker:prod": "node dist-worker/ai-worker.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
@@ -33,6 +35,7 @@
     "@types/node": "26.6.11",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "esbuild": "^0.28.2",
     "eslint": "^9.39.5",
     "eslint-config-next": "16.4.6",
     "puppeteer-core": "^25.19.0",

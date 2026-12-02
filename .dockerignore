@@ -1,0 +1,12 @@
+node_modules
+.next
+.git
+.env*
+!.env.example
+*.log
+test-*.mjs
+e2e-*.mjs
+debug-*.mjs
+supabase
+docker-compose.yml
+Dockerfile

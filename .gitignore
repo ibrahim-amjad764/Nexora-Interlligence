@@ -37,3 +37,4 @@ next-env.d.ts
 # supabase local dev artifacts
 /supabase/.branches/
 /supabase/.temp/
+dist-worker/

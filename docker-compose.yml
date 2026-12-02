@@ -1,0 +1,28 @@
+# Phase 8 M1 — app + worker on one VPS. Secrets via .env.production (never baked).
+services:
+  app:
+    build: .
+    image: nexora-app:latest
+    restart: unless-stopped
+    env_file: .env.production
+    ports:
+      - "127.0.0.1:3000:3000"   # Caddy proxies to this; not public
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  worker:
+    image: nexora-app:latest   # same image, different command
+    restart: unless-stopped
+    env_file: .env.production
+    command: ["node", "worker.mjs"]
+    stop_grace_period: 30s     # allow SIGTERM drain
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
