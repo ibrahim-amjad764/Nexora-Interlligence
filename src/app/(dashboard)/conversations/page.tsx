@@ -7,6 +7,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { getBusinessContext } from "@/lib/business/context";
 import { createClient } from "@/lib/supabase/server";
 import { HandoffButton } from "@/components/conversations/handoff-button";
+import { ReplyComposer } from "@/components/conversations/reply-composer";
+import { RefreshButton } from "@/components/conversations/refresh-button";
 import { formatRelativeTime, conversationLabel } from "@/lib/conversations/format";
 
 export const metadata: Metadata = { title: "Conversations" };
@@ -67,10 +69,13 @@ export default async function ConversationsPage({
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      <PageHeader
-        title="Conversations"
-        description="WhatsApp threads. Hand off a conversation to pause AI replies."
-      />
+      <div className="flex items-center justify-between">
+        <PageHeader
+          title="Conversations"
+          description="WhatsApp threads. Hand off a conversation to pause AI replies."
+        />
+        <RefreshButton />
+      </div>
 
       {!convs || convs.length === 0 ? (
         <EmptyState
@@ -178,6 +183,13 @@ export default async function ConversationsPage({
                     )}
                   </CardContent>
                 </Card>
+
+                {canWrite && (
+                  <ReplyComposer
+                    conversationId={selected.id}
+                    handoffStatus={selected.handoff_status}
+                  />
+                )}
               </>
             ) : (
               <p className="text-sm text-muted-foreground">Select a conversation to view messages.</p>

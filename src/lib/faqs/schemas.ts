@@ -20,3 +20,8 @@ export const moveFaqSchema = z.object({
 });
 
 export const deleteFaqSchema = z.object({ id: faqIdSchema });
+
+/** Next append position: first FAQ -> 0, then max+1. */
+export function computeNextSortOrder(currentMax: number | null | undefined): number {
+  return (currentMax ?? -1) + 1;
+}

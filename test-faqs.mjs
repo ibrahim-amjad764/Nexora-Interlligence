@@ -1,6 +1,6 @@
 /** P5.2 tests — FAQ zod schemas. Run: node test-faqs.mjs */
 import {
-  createFaqSchema, updateFaqSchema, moveFaqSchema, deleteFaqSchema, faqIdSchema,
+  computeNextSortOrder, createFaqSchema, updateFaqSchema, moveFaqSchema, deleteFaqSchema, faqIdSchema,
 } from "./src/lib/faqs/schemas.ts";
 
 let passed = 0, failed = 0;
@@ -29,6 +29,12 @@ check("move down ok", moveFaqSchema.safeParse({ id: UUID, direction: "down" }).s
 check("move bad direction rejected", !moveFaqSchema.safeParse({ id: UUID, direction: "left" }).success);
 check("delete ok", deleteFaqSchema.safeParse({ id: UUID }).success);
 check("faqIdSchema uuid", faqIdSchema.safeParse(UUID).success && !faqIdSchema.safeParse("x").success);
+
+console.log("== computeNextSortOrder ==");
+check("null -> 0", computeNextSortOrder(null) === 0);
+check("undefined -> 0", computeNextSortOrder(undefined) === 0);
+check("5 -> 6", computeNextSortOrder(5) === 6);
+check("negative treated as empty", computeNextSortOrder(-1) === 0);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exitCode = failed ? 1 : 0;

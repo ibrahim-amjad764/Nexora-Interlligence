@@ -3,6 +3,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { getBusinessContext } from "@/lib/business/context";
 import {
+  computeNextSortOrder,
   createFaqSchema,
   updateFaqSchema,
   moveFaqSchema,
@@ -33,11 +34,18 @@ export async function createFaq(input: {
   if (!canWrite(active.role)) return { error: "Owner or admin role required." };
 
   const supabase = await createClient();
+  const { data: last } = await supabase
+    .from("business_faqs")
+    .select("sort_order")
+    .eq("business_id", active.businessId)
+    .order("sort_order", { ascending: false })
+    .limit(1)
+    .maybeSingle();
   const { error } = await supabase.from("business_faqs").insert({
     business_id: active.businessId,
     question: parsed.data.question,
     answer: parsed.data.answer,
-    sort_order: 0,
+    sort_order: computeNextSortOrder(last?.sort_order),
   });
   return error ? dbError(error) : { ok: true };
 }
