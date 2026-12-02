@@ -26,6 +26,13 @@ const serverEnvSchema = z.object({
   // Our Meta app id — required to prove submitted tokens belong to THIS app
   // via debug_token, and to subscribe WABAs to our webhook endpoint.
   META_APP_ID: z.string().min(1).optional(),
+
+  // OpenRouter AI gateway (Phase 4). Server-only; AI features fail closed
+  // when OPENROUTER_API_KEY is unset. Empty strings are normalized to
+  // undefined in getServerEnv so "" never acts as a valid key.
+  OPENROUTER_API_KEY: z.string().min(1).optional(),
+  OPENROUTER_MODEL: z.string().min(1).optional(),
+  OPENROUTER_FALLBACK_MODEL: z.string().min(1).optional(),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
@@ -37,6 +44,9 @@ export function getServerEnv(): ServerEnv {
     META_WEBHOOK_VERIFY_TOKEN: process.env.META_WEBHOOK_VERIFY_TOKEN,
     META_GRAPH_API_VERSION: process.env.META_GRAPH_API_VERSION,
     META_APP_ID: process.env.META_APP_ID,
+    OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY || undefined,
+    OPENROUTER_MODEL: process.env.OPENROUTER_MODEL || undefined,
+    OPENROUTER_FALLBACK_MODEL: process.env.OPENROUTER_FALLBACK_MODEL || undefined,
   });
 
   if (!parsed.success) {

@@ -273,5 +273,51 @@ const failedPayload = (errors) => ({
   check("p_status_error bounded <=500", typeof e === "string" && e.length <= 500);
 }
 
+// ---------- P4.2: AI job enqueue on inbound messages ----------
+console.log("\n== AI job enqueue ==");
+
+// 19. inbound message -> enqueue_ai_job called with wamid after ingest
+{
+  const admin = makeAdmin({
+    activate_whatsapp_connection: { data: true, error: null },
+    ingest_whatsapp_message: { data: "msg-uuid-1", error: null },
+    enqueue_ai_job: { data: "job-uuid-1", error: null },
+  });
+  await processWhatsAppWebhook(whatsappWebhookSchema.parse(msgPayload()), admin);
+  const enq = admin.calls.filter(c => c.name === "enqueue_ai_job");
+  check("inbound message -> enqueue_ai_job called once", enq.length === 1);
+  check("enqueue keyed by wamid", enq[0]?.args?.p_wa_message_id === "wamid.TEST1");
+  const iIdx = admin.calls.findIndex(c => c.name === "ingest_whatsapp_message");
+  const eIdx = admin.calls.findIndex(c => c.name === "enqueue_ai_job");
+  check("enqueue runs AFTER ingest", iIdx !== -1 && eIdx !== -1 && iIdx < eIdx);
+}
+
+// 20. enqueue RPC error -> WebhookProcessingError (500 -> Meta retry)
+{
+  const admin = makeAdmin({
+    activate_whatsapp_connection: { data: true, error: null },
+    ingest_whatsapp_message: { data: "m", error: null },
+    enqueue_ai_job: { data: null, error: { code: "XX000", message: "queue fail" } },
+  });
+  let err = null;
+  try { await processWhatsAppWebhook(whatsappWebhookSchema.parse(msgPayload()), admin); } catch (e) { err = e; }
+  check("enqueue failure -> WebhookProcessingError", err instanceof WebhookProcessingError);
+}
+
+// 21. status-only event -> NO enqueue call
+{
+  const admin = makeAdmin({ activate_whatsapp_connection: { data: true, error: null } });
+  await processWhatsAppWebhook(whatsappWebhookSchema.parse(statusPayload()), admin);
+  check("status event -> no enqueue", admin.calls.filter(c => c.name === "enqueue_ai_job").length === 0);
+}
+
+// 22. unsupported change (no messages) -> no enqueue
+{
+  const admin = makeAdmin({ activate_whatsapp_connection: { data: true, error: null } });
+  const p = { object: "whatsapp_business_account", entry: [{ id: "W", changes: [{ field: "messages", value: { metadata: { phone_number_id: PNID } } }] }] };
+  await processWhatsAppWebhook(whatsappWebhookSchema.parse(p), admin);
+  check("PNID-only change -> no enqueue", admin.calls.filter(c => c.name === "enqueue_ai_job").length === 0);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

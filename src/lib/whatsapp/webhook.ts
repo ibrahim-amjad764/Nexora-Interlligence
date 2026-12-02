@@ -337,6 +337,22 @@ export async function processWhatsAppWebhook(
             code: error.code,
             message: error.message,
           });
+          continue;
+        }
+
+        // P4.2: enqueue an AI reply job keyed by wamid. enqueue_ai_job
+        // resolves message+tenant from the stored row and is idempotent
+        // (unique message_id); NULL = unknown/dup = safe no-op. An RPC error
+        // fails the delivery so Meta retries — enqueue re-resolves on replay.
+        const { error: enqueueError } = await admin.rpc("enqueue_ai_job", {
+          p_wa_message_id: message.id,
+        });
+        if (enqueueError) {
+          failed = true;
+          console.error("[whatsapp webhook] ai job enqueue failed", {
+            code: enqueueError.code,
+            message: enqueueError.message,
+          });
         }
       }
     }
