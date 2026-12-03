@@ -7,12 +7,15 @@
 
 import type { ChatMessage, ChatResult } from "./openrouter.ts";
 import { buildChatMessages } from "./prompt.ts";
-import type { BusinessRow, FaqRow, HistoryRow, JobsRpc, SendContext } from "./jobs.ts";
+import { logEvent } from "../log.ts";
+import type { BusinessRow, FaqRow, HistoryRow, JobsRpc, ProductRow, SendContext } from "./jobs.ts";
 import {
+  aiJobBudgetCheck,
   aiJobBusiness,
   aiJobContext,
   aiJobFaqs,
   aiJobHistory,
+  aiJobProducts,
   aiJobSendContext,
   claimAiJob,
   claimSendAiJob,
@@ -32,6 +35,8 @@ export type PromptContextDeps = {
   business: (jobId: string) => Promise<BusinessRow | null>;
   faqs: (jobId: string) => Promise<FaqRow[]>;
   history: (jobId: string, limit?: number) => Promise<HistoryRow[]>;
+  /** F-13: active products for the prompt catalog block. */
+  products?: (jobId: string) => Promise<ProductRow[]>;
 };
 
 export type SendFn = (input: {
@@ -54,6 +59,14 @@ export type WorkerDeps = {
   send?: SendFn;
   /** Override send-context loader (tests); default uses ai_job_send_context. */
   sendContext?: (jobId: string) => Promise<SendContext | null>;
+  /**
+   * Phase 8 M4: DB heartbeat — called once per loop tick. Throwing counts
+   * toward `heartbeatMaxFailures`; persistent failure is fatal (exit non-zero
+   * so Docker restarts the container).
+   */
+  beat?: () => Promise<void>;
+  /** Phase 8 M4: stale-job recovery sweep (requeue_stale_ai_jobs). */
+  recover?: () => Promise<unknown>;
 };
 
 export type ProcessOutcome =
@@ -69,6 +82,7 @@ function defaultPromptContext(rpc: JobsRpc): PromptContextDeps {
     business: (id) => aiJobBusiness(rpc, id),
     faqs: (id) => aiJobFaqs(rpc, id),
     history: (id, limit) => aiJobHistory(rpc, id, limit),
+    products: (id) => aiJobProducts(rpc, id),
   };
 }
 
@@ -88,16 +102,37 @@ export async function processNextAiJob(deps: WorkerDeps): Promise<ProcessOutcome
     return "failed";
   }
 
+  // F-15: per-business monthly spend gate — checked BEFORE any paid LLM call.
+  // NULL (RPC error/unknown job) fails open: a broken check must not block
+  // service, and complete_ai_job would fail anyway if the DB is truly down.
+  const budget = await aiJobBudgetCheck(deps.rpc, job.id);
+  if (budget && !budget.allowed) {
+    logEvent("worker", "warn", "ai_budget_exceeded", {
+      jobId: job.id,
+      spent: budget.spent,
+      cap: budget.cap,
+    });
+    await failAiJob(deps.rpc, job.id, "ai_budget_exceeded", false);
+    return "failed";
+  }
+
   const pc = { ...defaultPromptContext(deps.rpc), ...deps.promptContext };
-  const [business, faqs, history] = await Promise.all([
+  const [business, faqs, history, products] = await Promise.all([
     pc.business(job.id),
     pc.faqs(job.id),
     pc.history(job.id, deps.historyLimit ?? 10),
+    pc.products ? pc.products(job.id) : Promise.resolve([]),
   ]);
 
   const messages = buildChatMessages({
     businessName: business?.name ?? "the business",
     faqs,
+    products: products.map((p) => ({
+      name: p.name,
+      description: p.description,
+      price: p.price,
+      currency: p.currency,
+    })),
     history: history.map((h) => ({ direction: h.direction, body: h.body })),
     currentMessage: ctx.message_body ?? "",
     currentMessageType: ctx.message_type,
@@ -175,9 +210,22 @@ export type WorkerControl = { stop: boolean };
  */
 export async function runAiWorker(
   deps: WorkerDeps,
-  opts: { pollMs?: number; control: WorkerControl; onOutcome?: (o: ProcessOutcome) => void }
+  opts: {
+    pollMs?: number;
+    control: WorkerControl;
+    onOutcome?: (o: ProcessOutcome) => void;
+    /** Called when the heartbeat fails `heartbeatMaxFailures` times in a row. */
+    onFatal?: (reason: string) => void;
+    heartbeatMaxFailures?: number;
+    /** Min ms between recover() sweeps. Default 60s. */
+    requeueIntervalMs?: number;
+  }
 ): Promise<void> {
   const pollMs = opts.pollMs ?? 5_000;
+  const maxBeatFailures = opts.heartbeatMaxFailures ?? 5;
+  const requeueIntervalMs = opts.requeueIntervalMs ?? 60_000;
+  let beatFailures = 0;
+  let lastRecover = 0;
   while (!opts.control.stop) {
     let outcome: ProcessOutcome;
     try {
@@ -194,6 +242,32 @@ export async function runAiWorker(
       }
     }
     opts.onOutcome?.(outcome);
+
+    // Phase 8 M4: heartbeat — a persistently failing DB means the worker
+    // cannot report liveness; treat as unrecoverable and let the caller exit.
+    if (deps.beat) {
+      try {
+        await deps.beat();
+        beatFailures = 0;
+      } catch {
+        beatFailures += 1;
+        if (beatFailures >= maxBeatFailures) {
+          opts.onFatal?.(`heartbeat failed ${beatFailures} consecutive times`);
+          return;
+        }
+      }
+    }
+
+    // Periodic stale-job recovery sweep (crash/hang recovery).
+    if (deps.recover && Date.now() - lastRecover >= requeueIntervalMs) {
+      lastRecover = Date.now();
+      try {
+        await deps.recover();
+      } catch {
+        // recovery sweep failure is non-fatal; next tick retries
+      }
+    }
+
     if (outcome === "idle") {
       await new Promise((r) => setTimeout(r, pollMs));
     }

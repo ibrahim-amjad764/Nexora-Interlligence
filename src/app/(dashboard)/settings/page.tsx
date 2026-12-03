@@ -5,6 +5,7 @@ import { EmptyState } from "@/components/dashboard/empty-state";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getBusinessContext } from "@/lib/business/context";
 import { createClient } from "@/lib/supabase/server";
+import { SpendCapForm } from "@/components/settings/spend-cap-form";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -29,6 +30,17 @@ export default async function SettingsPage() {
     .limit(1)
     .maybeSingle();
 
+  const { data: settings } = await supabase
+    .from("business_settings")
+    .select("ai_monthly_spend_cap_usd")
+    .eq("business_id", active.businessId)
+    .maybeSingle();
+  const spendCap =
+    settings?.ai_monthly_spend_cap_usd === null ||
+    settings?.ai_monthly_spend_cap_usd === undefined
+      ? null
+      : Number(settings.ai_monthly_spend_cap_usd);
+
   return (
     <div className="mx-auto max-w-5xl space-y-6">
       <PageHeader title="Settings" description="Business details and WhatsApp connection status." />
@@ -39,6 +51,13 @@ export default async function SettingsPage() {
           <p><span className="text-muted-foreground">Name:</span> {active.name}</p>
           <p><span className="text-muted-foreground">Timezone:</span> {active.timezone}</p>
           <p><span className="text-muted-foreground">Your role:</span> {active.role}</p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>AI assistant</CardTitle></CardHeader>
+        <CardContent>
+          <SpendCapForm businessId={active.businessId} currentCap={spendCap} />
         </CardContent>
       </Card>
 

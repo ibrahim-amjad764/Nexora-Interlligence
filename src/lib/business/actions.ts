@@ -6,6 +6,8 @@ import { createClient } from "@/lib/supabase/server";
 import { requireAuth } from "@/lib/auth/guards";
 import { businessSchema } from "@/lib/business/schemas";
 import { ACTIVE_BUSINESS_COOKIE } from "@/lib/business/context";
+import { z } from "zod";
+import { revalidatePath } from "next/cache";
 
 export type CreateBusinessResult = {
   error?: string;
@@ -103,4 +105,54 @@ export async function setActiveBusiness(
   });
 
   return {};
+}
+
+const spendCapSchema = z
+  .string()
+  .trim()
+  .refine((v) => v === "" || (!Number.isNaN(Number(v)) && Number(v) >= 0), {
+    message: "Enter a non-negative USD amount, or leave empty for unlimited.",
+  });
+
+/**
+ * F-15: set the active business's monthly AI spend cap (USD).
+ * Empty input clears the cap (unlimited). RLS on business_settings restricts
+ * updates to owner/admin; membership is re-verified implicitly by RLS.
+ */
+export async function updateAiSpendCap(
+  formData: FormData
+): Promise<{ error?: string; saved?: boolean }> {
+  const businessIdRaw = formData.get("business_id");
+  const capRaw = formData.get("cap");
+  if (typeof businessIdRaw !== "string" || typeof capRaw !== "string") {
+    return { error: "Invalid input." };
+  }
+
+  const supabase = await requireAuth();
+
+  // Verify live membership before writing (defense in depth on top of RLS).
+  const { data: membership } = await supabase
+    .from("business_members")
+    .select("role")
+    .eq("business_id", businessIdRaw)
+    .maybeSingle();
+  if (!membership || !["owner", "admin"].includes(membership.role)) {
+    return { error: "Only owners and admins can change AI spend limits." };
+  }
+
+  const parsed = spendCapSchema.safeParse(capRaw);
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0]?.message ?? "Invalid amount." };
+  }
+
+  const cap = parsed.data === "" ? null : Number(parsed.data);
+  const { error } = await supabase
+    .from("business_settings")
+    .update({ ai_monthly_spend_cap_usd: cap })
+    .eq("business_id", businessIdRaw);
+
+  if (error) return { error: "Could not update the spend cap. Please try again." };
+
+  revalidatePath("/settings");
+  return { saved: true };
 }

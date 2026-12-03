@@ -118,6 +118,13 @@ export async function requeueStaleAiJobs(
 }
 
 export type FaqRow = { question: string; answer: string };
+export type ProductRow = {
+  name: string;
+  description: string | null;
+  price: number | string | null;
+  currency: string;
+};
+export type BudgetCheck = { allowed: boolean; spent: number; cap: number | null };
 export type HistoryRow = { direction: string; body: string | null; created_at: string };
 export type BusinessRow = { business_id: string; name: string };
 
@@ -125,6 +132,29 @@ export async function aiJobFaqs(rpc: JobsRpc, jobId: string): Promise<FaqRow[]> 
   const { data, error } = await rpc("ai_job_faqs", { p_job_id: jobId });
   if (error || !Array.isArray(data)) return [];
   return data as FaqRow[];
+}
+
+/** Active products for the job's business (F-13), bounded by SQL limit. */
+export async function aiJobProducts(rpc: JobsRpc, jobId: string): Promise<ProductRow[]> {
+  const { data, error } = await rpc("ai_job_products", { p_job_id: jobId });
+  if (error || !Array.isArray(data)) return [];
+  return data as ProductRow[];
+}
+
+/**
+ * Per-business monthly spend gate (F-15). Fail-open on RPC error is NOT
+ * acceptable for cost control — callers should treat an error result as
+ * "cannot verify" and decide conservatively.
+ */
+export async function aiJobBudgetCheck(rpc: JobsRpc, jobId: string): Promise<BudgetCheck | null> {
+  const { data, error } = await rpc("ai_job_budget_check", { p_job_id: jobId });
+  if (error || !Array.isArray(data) || data.length === 0) return null;
+  const row = data[0] as { allowed: boolean; spent: number | string; cap: number | string | null };
+  return {
+    allowed: row.allowed === true,
+    spent: Number(row.spent) || 0,
+    cap: row.cap === null || row.cap === undefined ? null : Number(row.cap),
+  };
 }
 
 export async function aiJobHistory(rpc: JobsRpc, jobId: string, limit = 10): Promise<HistoryRow[]> {

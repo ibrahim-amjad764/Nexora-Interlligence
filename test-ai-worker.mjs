@@ -132,6 +132,57 @@ console.log("\n== worker processNextAiJob ==");
 }
 
 console.log("\n== P4.4 send path ==");
+console.log("\n== F-13/F-15: products + budget gate ==");
+{
+  // Budget exceeded -> generate NOT called, job failed non-retryable.
+  const { calls, rpc } = rpcMock({
+    claim_ai_job: { data: [JOB], error: null },
+    ai_job_context: { data: [CTX], error: null },
+    ai_job_budget_check: { data: [{ allowed: false, spent: 12.5, cap: 10 }], error: null },
+    fail_ai_job: { data: null, error: null },
+  });
+  let genCalled = false;
+  const out = await processNextAiJob({ rpc, generate: async () => { genCalled = true; return okGen; } });
+  check("budget exceeded -> failed", out === "failed");
+  check("budget exceeded -> generate NOT called", !genCalled);
+  check("fail reason ai_budget_exceeded", byFn(calls, "fail_ai_job")[0].args.p_error === "ai_budget_exceeded");
+  check("budget fail non-retryable", byFn(calls, "fail_ai_job")[0].args.p_retryable === false);
+}
+{
+  // Budget allowed + products loader -> products reach the prompt.
+  const { calls, rpc } = rpcMock({
+    claim_ai_job: { data: [JOB], error: null },
+    ai_job_context: { data: [CTX], error: null },
+    ai_job_budget_check: { data: [{ allowed: true, spent: 1, cap: 10 }], error: null },
+    ai_job_products: { data: [{ name: "Latte", description: "Milky", price: 4, currency: "USD" }], error: null },
+    complete_ai_job: { data: null, error: null },
+  });
+  let genInput = null;
+  const out = await processNextAiJob({
+    rpc,
+    generate: async (i) => { genInput = i; return okGen; },
+    promptContext: {
+      business: async () => ({ business_id: "b1", name: "TestBiz" }),
+      faqs: async () => [],
+      history: async () => [],
+    },
+  });
+  check("budget ok -> generated", out === "generated");
+  check("ai_job_products RPC called", byFn(calls, "ai_job_products").length === 1);
+  check("product in prompt", genInput.messages[0].content.includes("Latte") && genInput.messages[0].content.includes("<business_products>"));
+}
+{
+  // Budget RPC error -> fail-open (documented), job proceeds.
+  const { rpc } = rpcMock({
+    claim_ai_job: { data: [JOB], error: null },
+    ai_job_context: { data: [CTX], error: null },
+    ai_job_budget_check: { data: null, error: { message: "rpc missing" } },
+    complete_ai_job: { data: null, error: null },
+  });
+  const out = await processNextAiJob({ rpc, generate: async () => okGen });
+  check("budget check error -> fail-open generated", out === "generated");
+}
+
 const SENDJOB = { ...JOB, id: "sj1", status: "generated", result_text: "reply", send_attempts: 0 };
 const SENDCTX = { business_id: "b1", conversation_id: "cv1", wa_id: "9715", phone_number_id: "PN1", access_token: "tok", result_text: "reply" };
 {
@@ -252,6 +303,50 @@ console.log("\n== runAiWorker loop + shutdown ==");
     );
   } catch { threw = true; }
   check("worker survives rpc throw (error outcome, clean exit)", !threw);
+}
+
+console.log("\n== Phase 8 M4: heartbeat + recovery + fatal ==");
+{
+  const control = { stop: false };
+  let beats = 0, recovers = 0, n = 0;
+  await runAiWorker(
+    {
+      rpc: rpcMock({ claim_ai_job: { data: [], error: null } }).rpc,
+      generate: async () => okGen,
+      beat: async () => { beats++; },
+      recover: async () => { recovers++; },
+    },
+    { pollMs: 1, control, requeueIntervalMs: 0, onOutcome: () => { if (++n >= 3) control.stop = true; } }
+  );
+  check("heartbeat beats each tick", beats >= 3);
+  check("recover sweep runs", recovers >= 1);
+}
+{
+  const control = { stop: false };
+  let fatalReason = null;
+  await runAiWorker(
+    {
+      rpc: rpcMock({ claim_ai_job: { data: [], error: null } }).rpc,
+      generate: async () => okGen,
+      beat: async () => { throw new Error("db down"); },
+    },
+    { pollMs: 1, control, heartbeatMaxFailures: 3, onFatal: (r) => { fatalReason = r; } }
+  );
+  check("persistent heartbeat failure -> onFatal", !!fatalReason);
+  check("worker returns after fatal (caller exits non-zero)", control.stop === false);
+}
+{
+  const control = { stop: false };
+  let beats = 0, n = 0;
+  await runAiWorker(
+    {
+      rpc: rpcMock({ claim_ai_job: { data: [], error: null } }).rpc,
+      generate: async () => okGen,
+      beat: async () => { beats++; if (beats === 2) throw new Error("transient"); },
+    },
+    { pollMs: 1, control, heartbeatMaxFailures: 5, onOutcome: () => { if (++n >= 4) control.stop = true; } }
+  );
+  check("transient beat failure tolerated", beats >= 4);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
