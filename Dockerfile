@@ -27,7 +27,6 @@ COPY --from=builder --chown=nexora:nexora /app/public ./public
 # Worker bundle + prod deps it needs (supabase-js)
 COPY --from=builder --chown=nexora:nexora /app/worker.mjs ./worker.mjs
 COPY --from=deps --chown=nexora:nexora /app/node_modules/@supabase ./node_modules/@supabase
-COPY --from=deps --chown=nexora:nexora /app/node_modules/.package-lock.json ./node_modules/.package-lock.json 2>/dev/null || true
 
 USER nexora
 EXPOSE 3000

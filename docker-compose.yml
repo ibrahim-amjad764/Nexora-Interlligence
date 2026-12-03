@@ -2,7 +2,7 @@
 services:
   app:
     build: .
-    image: nexora-app:latest
+    image: ghcr.io/${GHCR_OWNER:-local}/nexora-app:${IMAGE_TAG:-latest}
     restart: unless-stopped
     env_file: .env.production
     ports:
@@ -18,7 +18,7 @@ services:
       options: { max-size: "10m", max-file: "3" }
 
   worker:
-    image: nexora-app:latest   # same image, different command
+    image: ghcr.io/${GHCR_OWNER:-local}/nexora-app:${IMAGE_TAG:-latest}   # same image, different command
     restart: unless-stopped
     env_file: .env.production
     command: ["node", "worker.mjs"]

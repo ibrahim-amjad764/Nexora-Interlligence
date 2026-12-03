@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { logEvent } from "../log.ts";
 
 /**
  * WhatsApp Cloud API webhook helpers.
@@ -279,9 +280,9 @@ export async function processWhatsAppWebhook(
     });
     if (activationError) {
       failed = true;
-      console.error("[whatsapp webhook] connection activation failed", {
-        code: activationError.code,
-        message: activationError.message,
+      logEvent("webhook", "error", "connection_activation_failed", {
+        code: activationError.code ?? null,
+        message: activationError.message ?? null,
       });
     }
   }
@@ -307,9 +308,9 @@ export async function processWhatsAppWebhook(
         });
         if (error) {
           failed = true;
-          console.error("[whatsapp webhook] status update failed", {
-            code: error.code,
-            message: error.message,
+          logEvent("webhook", "error", "status_update_failed", {
+            code: error.code ?? null,
+            message: error.message ?? null,
           });
         }
       }
@@ -333,9 +334,9 @@ export async function processWhatsAppWebhook(
         // are safe no-ops handled inside the RPC, not errors.
         if (error) {
           failed = true;
-          console.error("[whatsapp webhook] message ingest failed", {
-            code: error.code,
-            message: error.message,
+          logEvent("webhook", "error", "message_ingest_failed", {
+            code: error.code ?? null,
+            message: error.message ?? null,
           });
           continue;
         }
@@ -349,9 +350,9 @@ export async function processWhatsAppWebhook(
         });
         if (enqueueError) {
           failed = true;
-          console.error("[whatsapp webhook] ai job enqueue failed", {
-            code: enqueueError.code,
-            message: enqueueError.message,
+          logEvent("webhook", "error", "ai_job_enqueue_failed", {
+            code: enqueueError.code ?? null,
+            message: enqueueError.message ?? null,
           });
         }
       }
