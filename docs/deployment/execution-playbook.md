@@ -15,16 +15,19 @@ Prereq: `origin/main` CI green (image `ghcr.io/<owner>/nexora-app:sha-<commit>`
    4 GB RAM / 40 GB NVMe, EU region.
 2. Note the **IP** and set DNS A-record `<domain>` → IP with **TTL 300** now
    (low TTL before cutover).
-3. SSH in as root (provider console), then:
-
+3. SSH in as root (provider console), create `deploy` + install **your pubkey**:
 ```bash
 adduser deploy && usermod -aG sudo deploy
-mkdir -p /home/deploy/.ssh && cp ~/.ssh/authorized_keys /home/deploy/.ssh/ 2>/dev/null || true
-# add YOUR pubkey to /home/deploy/.ssh/authorized_keys, chmod 700/600, chown -R deploy:deploy
-usermod -aG docker deploy   # NOTE: docker group = root-equivalent; restrict who joins
+mkdir -p /home/deploy/.ssh
+# paste YOUR ssh pubkey into /home/deploy/.ssh/authorized_keys
+chmod 700 /home/deploy/.ssh && chmod 600 /home/deploy/.ssh/authorized_keys
+chown -R deploy:deploy /home/deploy/.ssh
 ```
 
-4. Hardening:
+4. **VERIFY key auth BEFORE locking anything down** — open a SECOND terminal
+   and confirm `ssh deploy@<IP>` logs in. Only continue if it works.
+
+5. Hardening (only after step 4 passes):
 ```bash
 sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
 sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
@@ -32,11 +35,10 @@ systemctl restart ssh
 ufw allow 22,80,443/tcp && ufw --force enable
 apt update && apt install -y docker.io docker-compose-v2 caddy fail2ban \
   unattended-upgrades postgresql-client rclone
-usermod -aG docker deploy
+usermod -aG docker deploy   # NOTE: docker group = root-equivalent; restrict who joins
 ```
 
-5. Verify from your machine: `ssh deploy@<IP>` works with key only;
-   `nmap -Pn <IP>` shows only 22/80/443.
+6. Re-verify `ssh deploy@<IP>` still works; `nmap -Pn <IP>` shows only 22/80/443.
 
 ## Gate C — Supabase backup, migrations, env & secrets
 
@@ -121,7 +123,9 @@ business (F-15). Send a WhatsApp test message → verify AI reply end-to-end.
 
 ```bash
 cd /opt/nexora
-printf 'IMAGE_TAG=<previous-sha>\n' > .image-tag
+# Image tags are immutable: sha-<full-40-char-commit> or latest.
+# List what's on the VPS:  docker images ghcr.io/<owner>/nexora-app
+printf 'IMAGE_TAG=sha-<full-commit-sha>\n' > .image-tag   # or: latest
 docker compose --env-file .env.production --env-file .image-tag up -d
-bash scripts/verify-deploy.sh https://<your-domain>
+sleep 15 && bash scripts/verify-deploy.sh https://<your-domain>
 ```

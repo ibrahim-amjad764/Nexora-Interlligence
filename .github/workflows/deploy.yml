@@ -5,7 +5,10 @@ name: Deploy
 # Migrations are NEVER applied here — run `supabase db push --linked` manually after review.
 
 on:
-  push:
+  # Deploy only after the CI workflow succeeds on main — never on a red build.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -15,9 +18,13 @@ jobs:
     needs: []
     # Only run after CI image exists — for push events the CI workflow builds it;
     # for dispatch we assume latest main image is already in GHCR.
+    # workflow_run fires for both success and failure — bail unless green.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     environment: production
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Deploy to VPS over SSH
         uses: appleboy/ssh-action@v1.2.0
@@ -28,7 +35,8 @@ jobs:
           script: |
             set -euo pipefail
             cd ${VPS_DEPLOY_PATH:-/opt/nexora}
-            IMAGE="ghcr.io/${{ github.repository_owner }}/nexora-app:sha-${{ github.sha }}"
+            DEPLOY_SHA="${{ github.event.workflow_run.head_sha || github.sha }}"
+            IMAGE="ghcr.io/${{ github.repository_owner }}/nexora-app:sha-$DEPLOY_SHA"
             PREV=$(docker images --format '{{.Repository}}:{{.Tag}}' ghcr.io/${{ github.repository_owner }}/nexora-app | grep -v latest | head -1 || true)
             echo "Deploying $IMAGE (previous: ${PREV:-none})"
             docker login ghcr.io -u ${{ github.actor }} -p ${{ secrets.GITHUB_TOKEN }}
